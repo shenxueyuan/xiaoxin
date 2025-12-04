@@ -28,7 +28,7 @@ class WiFiConfigPage extends StatefulWidget {
 class _WiFiConfigPageState extends State<WiFiConfigPage> {
   // WiFi配置管理器
   final _wifiManager = WiFiConfigManager();
-  
+
   // 状态变量
   List<WiFiAccessPoint> _accessPoints = [];
   bool _isScanning = false;
@@ -37,17 +37,17 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
   String? _selectedSSID;
   String? _errorMsg;
   ConnectionStatus _connectionStatus = ConnectionStatus.disconnected;
-  
+
   // WebView控制器
   late final WebViewController _webViewController;
-  
+
   // 当前连接的WiFi
   String? _currentConnectedSSID;
-  
+
   @override
   void initState() {
     super.initState();
-    
+
     // 初始化WebView控制器
     _webViewController = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
@@ -58,22 +58,36 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
             debugPrint('页面加载完成: $url');
           },
           onWebResourceError: (WebResourceError error) {
-            debugPrint('WebView错误: ${error.description}');
-            setState(() {
-              _errorMsg = '配置页面加载失败: ${error.description}';
-              _showWebView = false;
-            });
+            debugPrint('WebView错误: ${error.description}, 错误代码: ${error.errorCode}');
+            if (mounted) {
+              setState(() {
+                // 如果是网络错误，提供更友好的提示
+                if (error.errorCode == -2 || error.description.contains('net::')) {
+                  _errorMsg = '无法连接到设备配置页面，请确保：\n1. 已连接到设备WiFi\n2. 设备已开启\n3. 设备IP为 192.168.4.1';
+                } else {
+                  _errorMsg = '配置页面加载失败: ${error.description}';
+                }
+                _showWebView = false;
+              });
+            }
+          },
+          onNavigationRequest: (NavigationRequest request) {
+            debugPrint('WebView导航请求: ${request.url}');
+            return NavigationDecision.navigate;
           },
         ),
       );
-    
+
     // 请求所有必要的权限并扫描WiFi
     _requestAllPermissionsAndScan();
-    
-    // 获取当前连接的WiFi
-    _getCurrentWifi();
+
+    // 获取当前连接的WiFi，并检查是否需要自动打开配置页面
+    _getCurrentWifi().then((_) {
+      // 如果当前连接的WiFi是目标WiFi，自动打开配置页面
+      _checkAndAutoOpenConfigPage();
+    });
   }
-  
+
   // 请求所有必要权限并扫描
   Future<void> _requestAllPermissionsAndScan() async {
     setState(() {
@@ -103,10 +117,10 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
           return;
         }
       }
-      
+
       // 现在尝试扫描WiFi
       await _scanWiFi();
-      
+
       // 同时刷新当前连接的WiFi
       await _getCurrentWifi();
     } catch (e) {
@@ -117,7 +131,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
       });
     }
   }
-  
+
   // 获取Android版本号
   Future<int> _getAndroidSdkVersion() async {
     try {
@@ -129,7 +143,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
       return 30; // 假设至少是Android 11
     }
   }
-  
+
   // 显示权限解释对话框
   void _showPermissionExplanationDialog({
     required String title,
@@ -137,7 +151,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
     required VoidCallback onOpenSettings,
   }) {
     if (!mounted) return;
-    
+
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -160,7 +174,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
       ),
     );
   }
-  
+
   // 打开应用设置
   void _openAppSettings() async {
     try {
@@ -172,7 +186,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
       debugPrint('打开应用设置时出错: $e');
     }
   }
-  
+
   // 扫描WiFi网络
   Future<void> _scanWiFi() async {
     setState(() {
@@ -184,7 +198,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
       // 检查是否可以获取扫描结果
       final canGetScannedResults = await WiFiScan.instance.canGetScannedResults();
       debugPrint('WiFi扫描状态: $canGetScannedResults');
-      
+
       // 如果不能获取扫描结果，显示错误
       if (canGetScannedResults != CanGetScannedResults.yes) {
         setState(() {
@@ -203,29 +217,29 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
 
       // 获取扫描结果
       final scanResults = await WiFiScan.instance.getScannedResults();
-      
+
       // 过滤包含xiaoxin或xiaozhi的WiFi网络（不区分大小写）
       final filteredResults = scanResults.where((ap) {
         final ssid = ap.ssid.toLowerCase();
         return ssid.contains('xiaoxin') || ssid.contains('xiaozhi');
       }).toList();
-      
+
       debugPrint('过滤前WiFi数量: ${scanResults.length}, 过滤后WiFi数量: ${filteredResults.length}');
-      
+
       // 去重处理
       final uniqueNetworks = <String, WiFiAccessPoint>{};
       for (var ap in filteredResults) {
         final ssid = ap.ssid;
         // 只保留信号最强的同名网络
-        if (ssid.isNotEmpty && (!uniqueNetworks.containsKey(ssid) || 
+        if (ssid.isNotEmpty && (!uniqueNetworks.containsKey(ssid) ||
             uniqueNetworks[ssid]!.level < ap.level)) {
           uniqueNetworks[ssid] = ap;
         }
       }
-      
+
       // 转换为列表并排序
       final sortedNetworks = uniqueNetworks.values.toList();
-      
+
       // 先按照是否是当前连接的网络排序，再按信号强度排序
       sortedNetworks.sort((a, b) {
         // 如果a是当前连接的网络，排在最前面
@@ -248,11 +262,11 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
       });
     }
   }
-  
+
   // 显示WiFi服务对话框
   void _showWifiServiceDialog() {
     if (!mounted) return;
-    
+
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
@@ -275,7 +289,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
       ),
     );
   }
-  
+
   // 打开WiFi设置
   void _openWifiSettings() async {
     try {
@@ -284,7 +298,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
       debugPrint('无法打开应用设置: $e');
     }
   }
-  
+
   // 连接到WiFi
   Future<void> _connectToWifi(String ssid) async {
     debugPrint('开始连接WiFi: $ssid');
@@ -293,21 +307,22 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
       _selectedSSID = ssid;
       _errorMsg = null;
     });
-    
+
     try {
       // 检查WiFi是否需要密码
       final needsPassword = _isWifiProtected(ssid);
       debugPrint('WiFi $ssid 是否需要密码: $needsPassword');
-      
+
       // 如果WiFi不需要密码，直接连接
       if (!needsPassword) {
         debugPrint('WiFi不需要密码，直接连接');
         final result = await _wifiManager.connectToWifi(ssid, null);
         debugPrint('WiFi连接结果: $result');
-        
+
         if (result) {
-          // 连接成功，加载配置页面
-          debugPrint('WiFi连接成功，加载配置页面');
+          // 连接成功，等待一下确保连接稳定，然后加载配置页面
+          debugPrint('WiFi连接成功，等待连接稳定后加载配置页面');
+          await Future.delayed(const Duration(seconds: 1));
           await _loadConfigPage();
         } else {
           debugPrint('WiFi连接失败');
@@ -320,12 +335,12 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
         }
         return;
       }
-      
+
       // 如果WiFi需要密码，显示密码输入对话框
       debugPrint('WiFi需要密码，显示密码输入对话框');
       final password = await _showPasswordDialog(ssid);
       debugPrint('用户输入密码: ${password != null ? "已输入" : "已取消"}');
-      
+
       if (password == null) {
         // 用户取消了输入密码
         debugPrint('用户取消了密码输入，中止连接');
@@ -336,15 +351,16 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
         _scanWiFi();
         return;
       }
-      
+
       // 连接到WiFi网络
       debugPrint('开始连接WiFi: $ssid, 密码: 已提供');
       final result = await _wifiManager.connectToWifi(ssid, password);
       debugPrint('WiFi连接结果: $result');
-      
+
       if (result) {
-        // 连接成功，加载配置页面
-        debugPrint('WiFi连接成功，加载配置页面');
+        // 连接成功，等待一下确保连接稳定，然后加载配置页面
+        debugPrint('WiFi连接成功，等待连接稳定后加载配置页面');
+        await Future.delayed(const Duration(seconds: 1));
         await _loadConfigPage();
       } else {
         debugPrint('WiFi连接失败');
@@ -365,7 +381,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
       _scanWiFi();
     }
   }
-  
+
   // 判断WiFi是否受保护（需要密码）
   bool _isWifiProtected(String ssid) {
     try {
@@ -374,18 +390,18 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
         (ap) => ap.ssid == ssid,
         orElse: () => throw Exception('未找到指定的WiFi网络'),
       );
-      
+
       // 检查安全类型
       final capabilities = accessPoint.capabilities.toLowerCase();
       debugPrint('WiFi $ssid 的安全类型: $capabilities');
-      
+
       // 如果包含这些字符串，说明需要密码
-      final needsPassword = capabilities.contains('wpa') || 
-             capabilities.contains('wep') || 
+      final needsPassword = capabilities.contains('wpa') ||
+             capabilities.contains('wep') ||
              capabilities.contains('psk') ||
              capabilities.contains('wpa2') ||
              capabilities.contains('wpa3');
-              
+
       debugPrint('WiFi $ssid 是否需要密码: $needsPassword');
       return needsPassword;
     } catch (e) {
@@ -394,13 +410,13 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
       return true;
     }
   }
-  
+
   // 显示密码输入对话框
   Future<String?> _showPasswordDialog(String ssid) async {
     final passwordController = TextEditingController();
     bool obscureText = true;
     bool isConnecting = false;
-    
+
     return showDialog<String>(
       context: context,
       barrierDismissible: false,
@@ -427,7 +443,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
                   ),
                 ),
                 const SizedBox(height: 24),
-                
+
                 // 密码输入框
                 TextField(
                   controller: passwordController,
@@ -452,7 +468,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
                   enabled: !isConnecting,
                 ),
                 const SizedBox(height: 24),
-                
+
                 // 按钮
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -515,7 +531,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
       ),
     );
   }
-  
+
   // 加载配置页面
   Future<void> _loadConfigPage() async {
     try {
@@ -525,36 +541,104 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
         _connectionStatus = ConnectionStatus.connected;
         _errorMsg = '已连接WiFi，正在打开配置页面...';
       });
-      
+
+      // 等待网络连接稳定（增加等待时间，确保DHCP分配IP和路由表更新）
+      debugPrint('等待网络连接稳定...');
+      await Future.delayed(const Duration(seconds: 5));
+
+      // 验证当前连接的WiFi是否为目标WiFi
+      final currentSsid = await _wifiManager.getCurrentWifiSSID();
+      debugPrint('当前连接的WiFi: $currentSsid');
+
+      if (currentSsid == null || currentSsid.isEmpty) {
+        setState(() {
+          _errorMsg = '无法获取当前WiFi连接状态，请重试';
+          _isConnecting = false;
+        });
+        return;
+      }
+
+      // 检查是否是目标WiFi（包含 xiaoxin 或 xiaozhi）
+      final lowerSsid = currentSsid.toLowerCase();
+      if (!lowerSsid.contains('xiaoxin') && !lowerSsid.contains('xiaozhi')) {
+        setState(() {
+          _errorMsg = '当前连接的WiFi不是目标设备，请连接到包含 xiaoxin 或 xiaozhi 的WiFi';
+          _isConnecting = false;
+        });
+        // 刷新WiFi列表
+        _scanWiFi();
+        return;
+      }
+
+      // 更新当前连接的WiFi
+      setState(() {
+        _currentConnectedSSID = currentSsid;
+        _selectedSSID = currentSsid;
+      });
+
       // 连接成功后刷新WiFi列表
       _scanWiFi();
-      
+
       // 使用固定的设备IP地址192.168.4.1
       const String deviceIp = '192.168.4.1';
-      
-      // 直接加载配置页面，不再检测是否存在
       final url = 'http://$deviceIp';
-      debugPrint('直接加载配置页面: $url');
-      
+      debugPrint('开始加载配置页面: $url');
+
+      // 尝试检测设备是否可达（重试机制）
+      bool deviceReachable = false;
+      for (int i = 0; i < 5; i++) {
+        try {
+          debugPrint('尝试连接设备 (${i + 1}/5): $url');
+          final response = await http.get(Uri.parse(url)).timeout(
+            const Duration(seconds: 3),
+            onTimeout: () {
+              debugPrint('设备连接检测超时');
+              return http.Response('', 408);
+            },
+          );
+          debugPrint('设备响应状态: ${response.statusCode}');
+          if (response.statusCode < 500) {
+            // 任何小于500的状态码都认为设备可达（包括404等）
+            deviceReachable = true;
+            break;
+          }
+        } catch (e) {
+          debugPrint('设备连接检测失败 (${i + 1}/5): $e');
+          if (i < 4) {
+            // 等待后重试
+            await Future.delayed(const Duration(seconds: 1));
+          }
+        }
+      }
+
+      if (!deviceReachable) {
+        debugPrint('警告：无法检测到设备可达性，但继续尝试加载WebView');
+      } else {
+        debugPrint('设备可达性检测成功');
+      }
+
       // 加载URL到WebView
       await _webViewController.loadRequest(Uri.parse(url));
-      
+
       setState(() {
         _showWebView = true;
         _errorMsg = null;
       });
+
+      debugPrint('配置页面加载完成');
     } catch (e) {
       debugPrint('加载配置页面时出错: $e');
       setState(() {
         _errorMsg = '加载配置页面时出错: $e';
         _showWebView = false;
+        _isConnecting = false;
       });
-      
+
       // 出错时也刷新WiFi列表
       _scanWiFi();
     }
   }
-  
+
   // 获取当前连接的WiFi
   Future<void> _getCurrentWifi() async {
     try {
@@ -562,11 +646,38 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
       setState(() {
         _currentConnectedSSID = currentSsid;
       });
+      debugPrint('获取当前WiFi完成: $currentSsid');
     } catch (e) {
       debugPrint('获取当前WiFi时出错: $e');
     }
   }
-  
+
+  // 检查并自动打开配置页面（如果当前已连接到目标WiFi）
+  Future<void> _checkAndAutoOpenConfigPage() async {
+    try {
+      // 等待一下，确保状态已更新
+      await Future.delayed(const Duration(milliseconds: 500));
+
+      final currentSsid = _currentConnectedSSID;
+      debugPrint('检查是否需要自动打开配置页面，当前WiFi: $currentSsid');
+
+      // 如果当前连接的WiFi是目标WiFi（包含 xiaoxin 或 xiaozhi），自动打开配置页面
+      if (currentSsid != null && currentSsid.isNotEmpty) {
+        final lowerSsid = currentSsid.toLowerCase();
+        if (lowerSsid.contains('xiaoxin') || lowerSsid.contains('xiaozhi')) {
+          debugPrint('检测到已连接到目标WiFi，自动打开配置页面');
+          setState(() {
+            _selectedSSID = currentSsid;
+          });
+          // 自动加载配置页面
+          await _loadConfigPage();
+        }
+      }
+    } catch (e) {
+      debugPrint('检查并自动打开配置页面时出错: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -582,7 +693,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
       body: _buildBody(),
     );
   }
-  
+
   Widget _buildBody() {
     // 显示WebView
     if (_showWebView) {
@@ -690,7 +801,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
       child: const Text('请选择包含xiaoxin或xiaozhi的WiFi网络'),
     );
   }
-  
+
   // 构建WiFi列表
   Widget _buildNetworkList() {
     return Expanded(
@@ -727,7 +838,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
                 final ssid = ap.ssid;
                 final isProtected = _isWifiProtected(ssid);
                 final isCurrentConnected = ssid == _currentConnectedSSID;
-                
+
                 // 计算信号强度图标
                 IconData signalIcon;
                 if (ap.level >= -50) {
@@ -737,7 +848,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
                 } else {
                   signalIcon = Icons.signal_wifi_0_bar;
                 }
-                
+
                 return Card(
                   elevation: 2,
                   margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
@@ -763,7 +874,7 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
                       ],
                     ),
                     subtitle: Text('信号强度: ${ap.level} dBm'),
-                    trailing: isCurrentConnected 
+                    trailing: isCurrentConnected
                         ? null  // 已连接的WiFi不显示任何按钮
                         : ElevatedButton(
                             child: const Text('连接'),
@@ -777,4 +888,4 @@ class _WiFiConfigPageState extends State<WiFiConfigPage> {
             ),
     );
   }
-} 
+}

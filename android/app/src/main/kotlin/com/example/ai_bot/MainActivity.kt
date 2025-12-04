@@ -25,22 +25,22 @@ class MainActivity: FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        
+
         // 初始化WiFi管理器
         wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         connectivityManager = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "connectToWiFi" -> {
                     val ssid = call.argument<String>("ssid")
                     val password = call.argument<String>("password")
-                    
+
                     if (ssid == null) {
                         result.error("INVALID_ARGUMENTS", "SSID cannot be null", null)
                         return@setMethodCallHandler
                     }
-                    
+
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         connectToWiFiAndroid10Plus(ssid, password ?: "", result)
                     } else {
@@ -78,14 +78,14 @@ class MainActivity: FlutterActivity() {
             }
         }
     }
-    
+
     // 获取网关IP地址
     private fun getGatewayIp(): String? {
         if (wifiManager == null) {
             Log.e("WiFiProvision", "WiFi管理器未初始化")
             return null
         }
-        
+
         try {
             val dhcpInfo = wifiManager!!.dhcpInfo
             if (dhcpInfo != null) {
@@ -94,14 +94,14 @@ class MainActivity: FlutterActivity() {
                 if (ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN) {
                     gatewayIp = Integer.reverseBytes(gatewayIp)
                 }
-                
+
                 val ipAddress = InetAddress.getByAddress(BigInteger.valueOf(gatewayIp.toLong()).toByteArray())
                 return ipAddress.hostAddress
             }
         } catch (e: Exception) {
             Log.e("WiFiProvision", "获取网关IP出错: ${e.message}")
         }
-        
+
         // 如果无法获取网关地址，返回常见ESP设备地址
         return "192.168.4.1"
     }
@@ -111,7 +111,7 @@ class MainActivity: FlutterActivity() {
     private fun connectToWiFiAndroid10Plus(ssid: String, password: String, result: MethodChannel.Result) {
         try {
             Log.d("WiFiProvision", "使用Android 10+方法连接到WiFi: $ssid")
-            
+
             val specifier = WifiNetworkSpecifier.Builder()
                 .setSsid(ssid)
                 .setWpa2Passphrase(password)
@@ -125,13 +125,38 @@ class MainActivity: FlutterActivity() {
             val networkCallback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     super.onAvailable(network)
-                    // 强制使用此网络连接
+                    Log.d("WiFiProvision", "网络可用: $ssid")
+                    // 强制使用此网络连接（关键：让应用可以使用这个网络）
                     connectivityManager?.bindProcessToNetwork(network)
-                    
-                    activity.runOnUiThread {
-                        Log.d("WiFiProvision", "WiFi连接成功: $ssid")
-                        result.success(true)
-                    }
+
+                    // 等待网络真正可用（包括IP分配）
+                    Thread {
+                        try {
+                            // 等待网络连接稳定和IP分配
+                            Thread.sleep(2000)
+
+                            // 验证网络是否真正可用
+                            val networkCapabilities = connectivityManager?.getNetworkCapabilities(network)
+                            val hasInternet = networkCapabilities?.hasCapability(
+                                NetworkCapabilities.NET_CAPABILITY_INTERNET
+                            ) ?: false
+                            val hasWifi = networkCapabilities?.hasTransport(
+                                NetworkCapabilities.TRANSPORT_WIFI
+                            ) ?: false
+
+                            Log.d("WiFiProvision", "网络状态 - Internet: $hasInternet, WiFi: $hasWifi")
+
+                            activity.runOnUiThread {
+                                Log.d("WiFiProvision", "WiFi连接成功: $ssid")
+                                result.success(true)
+                            }
+                        } catch (e: Exception) {
+                            Log.e("WiFiProvision", "验证网络状态时出错: ${e.message}")
+                            activity.runOnUiThread {
+                                result.success(true) // 即使验证失败，也返回成功，让上层重试
+                            }
+                        }
+                    }.start()
                 }
 
                 override fun onUnavailable() {
@@ -140,6 +165,11 @@ class MainActivity: FlutterActivity() {
                         Log.e("WiFiProvision", "WiFi连接失败: $ssid")
                         result.success(false)
                     }
+                }
+
+                override fun onLost(network: Network) {
+                    super.onLost(network)
+                    Log.e("WiFiProvision", "网络连接丢失: $ssid")
                 }
             }
 
@@ -154,22 +184,22 @@ class MainActivity: FlutterActivity() {
     private fun connectToWiFiLegacy(ssid: String, password: String, result: MethodChannel.Result) {
         try {
             Log.d("WiFiProvision", "使用旧版方法连接到WiFi: $ssid")
-            
+
             val conf = WifiConfiguration()
             conf.SSID = "\"$ssid\"" // 需要加上引号
-            
+
             if (password.isEmpty()) {
                 conf.allowedKeyManagement.set(WifiConfiguration.KeyMgmt.NONE)
             } else {
                 conf.preSharedKey = "\"$password\""
             }
-            
+
             val networkId = wifiManager?.addNetwork(conf)
             if (networkId != null && networkId != -1) {
                 wifiManager?.disconnect()
                 wifiManager?.enableNetwork(networkId, true)
                 val success = wifiManager?.reconnect() ?: false
-                
+
                 if (success) {
                     Log.d("WiFiProvision", "WiFi连接中: $ssid")
                     result.success(true)
@@ -193,7 +223,7 @@ class MainActivity: FlutterActivity() {
             Log.e("WiFiProvision", "WiFi管理器未初始化")
             return false
         }
-        
+
         try {
             // 获取已配置的网络列表
             val configuredNetworks = wifiManager!!.configuredNetworks
@@ -210,10 +240,10 @@ class MainActivity: FlutterActivity() {
         } catch (e: Exception) {
             Log.e("WiFiProvision", "检查已保存WiFi时出错: ${e.message}")
         }
-        
+
         return false
     }
-    
+
     // 连接到已保存的WiFi
     private fun connectToSavedWifi(ssid: String, result: MethodChannel.Result) {
         if (wifiManager == null) {
@@ -221,7 +251,7 @@ class MainActivity: FlutterActivity() {
             result.success(false)
             return
         }
-        
+
         try {
             // 获取已配置的网络列表
             val configuredNetworks = wifiManager!!.configuredNetworks
@@ -234,16 +264,16 @@ class MainActivity: FlutterActivity() {
                         wifiManager!!.disconnect()
                         val enableResult = wifiManager!!.enableNetwork(network.networkId, true)
                         val reconnectResult = wifiManager!!.reconnect()
-                        
+
                         Log.d("WiFiProvision", "连接到已保存的WiFi: $ssid, 启用结果: $enableResult, 重连结果: $reconnectResult")
-                        
+
                         // 返回结果
                         result.success(enableResult && reconnectResult)
                         return
                     }
                 }
             }
-            
+
             // 未找到匹配的网络
             Log.d("WiFiProvision", "未找到已保存的WiFi: $ssid")
             result.success(false)
@@ -259,7 +289,7 @@ class MainActivity: FlutterActivity() {
             Log.e("WiFiProvision", "WiFi管理器未初始化")
             return null
         }
-        
+
         try {
             val connectionInfo = wifiManager!!.connectionInfo
             if (connectionInfo != null) {
@@ -274,7 +304,7 @@ class MainActivity: FlutterActivity() {
         } catch (e: Exception) {
             Log.e("WiFiProvision", "获取当前WiFi SSID出错: ${e.message}")
         }
-        
+
         return null
     }
 
@@ -284,9 +314,9 @@ class MainActivity: FlutterActivity() {
             Log.e("WiFiProvision", "WiFi管理器未初始化")
             return emptyList()
         }
-        
+
         val savedNetworks = mutableListOf<String>()
-        
+
         try {
             // 获取已配置的网络列表
             val configuredNetworks = wifiManager!!.configuredNetworks
@@ -297,18 +327,18 @@ class MainActivity: FlutterActivity() {
                     if (ssid.startsWith("\"") && ssid.endsWith("\"")) {
                         ssid = ssid.substring(1, ssid.length - 1)
                     }
-                    
+
                     if (ssid.isNotEmpty()) {
                         savedNetworks.add(ssid)
                     }
                 }
             }
-            
+
             Log.d("WiFiProvision", "已保存的WiFi列表: $savedNetworks")
         } catch (e: Exception) {
             Log.e("WiFiProvision", "获取已保存WiFi列表出错: ${e.message}")
         }
-        
+
         return savedNetworks
     }
 }
